@@ -38,13 +38,9 @@ Every analysis step is logged in a visible **reasoning trace**, so it's never a 
 
 ---
 
-## 🖥️ Screenshots
 
-*(Add a screenshot of the breakdown view and the chat view here once you have one — this is one of the highest-impact things you can add to this README.)*
 
----
-
-## 🛠️ Tech stack
+##  Tech stack
 
 - **Python** — core logic
 - **Streamlit** — web interface
@@ -82,7 +78,7 @@ No API costs — everything here runs on OpenRouter's free-tier models.
 
 ---
 
-## 🏗️ Architecture
+##  Architecture
 
 ```
 PDF upload
