@@ -1,58 +1,88 @@
 # 📄 Research Paper Analyst Agent
 
-An agent that reads an AI / ML / software research paper (PDF) and:
+An AI agent that reads a research paper, gives you a **fact-checked, plain-English breakdown**, flags a **potential research gap** you could build your own paper on, and lets you **chat with it** about anything you don't understand.
 
-1. **Plans** what to extract (problem, method, results, limitations)
-2. **Extracts** a strict, grounded breakdown in plain English — no hallucinated facts
-3. **Self-checks** its own breakdown against the original text and corrects itself if needed
-4. **Find a potential research gap** — a concrete angle you could use as a starting point for your own paper
-5. **Chat about the paper** — ask follow-up questions, request simpler explanations, in a dedicated chat tab
+Built because I was reading dozens of AI/ML papers to find a topic for my own paper — this is the tool I wished existed.
 
-Every analysis step is logged in a visible **reasoning trace**, so you can see exactly what the agent did and why — not just a final answer.
+![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
+![Streamlit](https://img.shields.io/badge/Streamlit-App-red)
+![License](https://img.shields.io/badge/License-MIT-green)
 
-## What's new in this version
+---
 
-- **~30% faster**: the self-check and gap-finding steps are independent of each other, so they now run *in parallel* instead of one after another.
-- **Paper chatbot**: a dedicated tab where you can ask anything about the uploaded paper. It only answers from the paper's content, and will re-explain more simply if you say you're confused.
-- **Redesigned interface**: tabbed layout (Breakdown / Chat / Reasoning trace), styled cards, and a cleaner visual theme.
-- **Re-analyze without losing your place**: results are cached per file in the session, so switching tabs doesn't re-run the analysis.
+## ✨ What it does
 
-## Why this is more than "paste into ChatGPT"
+Upload a PDF. The agent:
 
-- **Grounded extraction**: the model is instructed to use only what's explicitly in the text, and to say "not clearly stated" rather than guess.
-- **Self-verification pass**: a second, independent model call fact-checks the first summary against the source text and flags/corrects unsupported claims.
-- **Gap-finding is evidence-based**: the "potential research angle" is derived only from the paper's own stated limitations/future work — the agent is told not to invent unrelated directions.
-- **Low temperature (0.2)**: tuned for accuracy over creative writing.
-- **Retries with backoff**: API calls retry automatically on transient failures instead of crashing the app.
+1. **Extracts** the text from the paper
+2. **Plans** what to look for — problem, method, results, limitations
+3. **Extracts a grounded breakdown** — strictly instructed to say *"not clearly stated"* instead of guessing, so it never invents facts
+4. **Self-checks** its own breakdown against the original text, and corrects itself if it finds an unsupported claim
+5. **Finds a potential research gap** — a concrete angle for your own paper, based only on what the paper itself admits is unsolved
+6. **Answers follow-up questions** in a chat box below the breakdown — grounded in the paper, and happy to re-explain things more simply if you're stuck
 
-## Setup
+Every analysis step is logged in a visible **reasoning trace**, so it's never a black box.
 
+---
+
+## 🧠 Why this is more than "paste into ChatGPT"
+
+| Concern | How this project handles it |
+|---|---|
+| Hallucinated facts | Strict grounding prompt — the model must say what it can't find rather than guess |
+| Unverified summaries | A second, independent model call fact-checks the first summary against the source text |
+| Vague "future research" ideas | The gap-finder is evidence-based — it only points to limitations the paper itself states |
+| Free-model slugs going stale | Model list is fetched **live** from OpenRouter, plus an automatic fallback chain if one model is down |
+| Slow response times | Independent steps (self-check + gap-finding) run **in parallel**, cutting total wait time by ~30% |
+| "Black box" AI output | Full reasoning trace shown, so every step is visible and inspectable |
+
+---
+
+## 🖥️ Screenshots
+
+*(Add a screenshot of the breakdown view and the chat view here once you have one — this is one of the highest-impact things you can add to this README.)*
+
+---
+
+## 🛠️ Tech stack
+
+- **Python** — core logic
+- **Streamlit** — web interface
+- **PyMuPDF (fitz)** — PDF text extraction
+- **OpenRouter API** — LLM access (works with free-tier models, no cost to run)
+- **requests** — API calls with retry + automatic model fallback
+
+---
+
+## 🚀 Getting started
+
+### 1. Clone the repo
+```bash
+git clone https://github.com/adeelcheena791/research-paper-analyst-agent.git
+cd research-paper-analyst-agent
+```
+
+### 2. Install dependencies
 ```bash
 pip install -r requirements.txt
 ```
 
-## Run locally
-
+### 3. Run it
 ```bash
 streamlit run app.py
 ```
 
-Then open the local URL Streamlit prints (usually `http://localhost:8501`).
+### 4. Use it
+- Paste your **OpenRouter API key** in the sidebar (get one free at [openrouter.ai](https://openrouter.ai))
+- Leave the model as `openrouter/free` (auto-picks a working free model) or choose another
+- Upload a PDF and click **Analyze this paper**
+- Once it's done, scroll down to ask the chatbot follow-up questions
 
-In the sidebar:
-1. Paste your **OpenRouter API key** (the same one you use in your other projects)
-2. Pick a free model (defaults work fine), or type a custom OpenRouter model name
-3. Upload a PDF and click **Analyze this paper**
+No API costs — everything here runs on OpenRouter's free-tier models.
 
-## Deploying (free)
+---
 
-1. Push this folder to a GitHub repo
-2. Go to [share.streamlit.io](https://share.streamlit.io), connect the repo, set the main file to `app.py`
-3. Done — you get a live URL to put in your portfolio/README
-
-Note: don't hardcode your API key anywhere in the repo. Users (including you on the deployed version) enter it in the sidebar each session — it's never stored.
-
-## Architecture
+## 🏗️ Architecture
 
 ```
 PDF upload
@@ -61,29 +91,53 @@ PDF upload
 Extract text (PyMuPDF)
    │
    ▼
-Step 1: Plan what to extract
+Step 1 — Plan what to extract
    │
    ▼
-Step 2: Extract breakdown (strict, grounded prompt) ──▶ JSON
+Step 2 — Extract breakdown (strict, grounded prompt) ──▶ JSON
    │
-   ▼
-Step 3: Self-check breakdown against original text ──▶ corrects if needed
-   │
-   ▼
-Step 4: Find potential research gap from stated limitations
-   │
-   ▼
-Display breakdown + reasoning trace
+   ├──────────────┬───────────────────────┐
+   ▼              ▼                       │
+Step 3          Step 4                    │  (run in parallel —
+Self-check      Gap-finder                │   independent of each other)
+   │              │                       │
+   └──────┬───────┘                       │
+          ▼                               │
+   Corrected breakdown ◀───────────────────┘
+          │
+          ▼
+  Display breakdown + reasoning trace
+          │
+          ▼
+  Chat tab — grounded Q&A about this paper
 ```
 
-## Known limits (Phase 1 — by design)
+---
 
-- Handles **one paper at a time**. Comparing across multiple papers to find cross-paper gaps is Phase 2/3 of the larger project.
-- Scanned/image-only PDFs won't extract text (no OCR yet) — you'll get a clear error message instead of a silent failure.
-- Very long papers are truncated to keep within a safe context size for free-tier models (keeps the start and end of the paper, since abstracts/intros and conclusions carry the most relevant info).
+## ⚠️ Known limitations (by design, for v1)
 
-## Roadmap (later phases)
+- Works best on **AI/ML/software/CS papers** — other fields are supported, but the free LLMs know that domain less deeply, so explanations may be less precise.
+- Handles **one paper at a time**. Comparing multiple papers to find cross-paper research gaps is a planned Phase 2.
+- **Scanned/image-only PDFs** won't extract text (no OCR yet) — you'll get a clear error instead of a silent failure.
+- Very long papers are truncated to fit free-model context limits (keeps the start and end of the paper, since that's usually where the problem statement and conclusion live).
+- Free-tier models can be rate-limited or slow under heavy load — this is an OpenRouter constraint, not a bug in the app.
 
-- **Phase 2**: Save every analyzed paper to a small database so they accumulate over time
-- **Phase 3**: Compare across all saved papers to find gaps, contradictions, and repeated "future work" themes
-- **Phase 4**: Draft assistant — help write a problem statement and related-work section based on your paper library
+---
+
+## 🗺️ Roadmap
+
+- [ ] **Phase 2** — Save every analyzed paper to a lightweight database so they accumulate over time
+- [ ] **Phase 3** — Compare across all saved papers to find gaps, contradictions, and repeated "future work" themes
+- [ ] **Phase 4** — Drafting assistant: help write a problem statement and related-work section from your paper library
+- [ ] OCR support for scanned PDFs
+- [ ] Export breakdown as Markdown/PDF
+
+---
+
+## 🤝 Contributing
+
+This is a personal learning project, but suggestions and PRs are welcome — open an issue if you spot a bug or have an idea.
+
+## 📜 License
+
+MIT — free to use, modify, and build on.
