@@ -161,7 +161,7 @@ async function analyze(current) {
         const event = JSON.parse(line);
         if (event.step === "error") throw new Error(event.message);
         if (event.step === "done") finished = true;
-        else show(current, event);
+        else if (event.step !== "working") show(current, event);
       }
     }
     if (!finished) throw new Error("The connection closed before the analysis finished.");

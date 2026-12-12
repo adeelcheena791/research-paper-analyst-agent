@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import os
+import queue
 import threading
 import time
 from collections import OrderedDict, defaultdict, deque
@@ -24,6 +25,7 @@ MAX_PDF_BYTES = 15 * 1024 * 1024
 MAX_PAGES = 150
 MAX_PAPERS = 20  # papers are kept in memory only, oldest dropped first
 REQUESTS_PER_MINUTE = int(os.environ.get("REQUESTS_PER_MINUTE", "12"))
+HEARTBEAT_SECONDS = 10
 BUSY = "The free AI models are busy. Try again in a minute."
 
 log = logging.getLogger("paper_analyst")
@@ -115,21 +117,38 @@ async def upload(request: Request):
 
 @app.post("/api/papers/{paper_id}/analyze")
 def analyze_paper(paper_id: str, request: Request):
-    """Stream one JSON object per line: breakdown, check, gap, then done or error."""
+    """Stream one JSON object per line: breakdown, check, gap, then done or error.
+
+    "working" lines in between only keep the connection open.
+    """
     limit_rate(request)
     pages = get_paper(paper_id)["pages"]
 
-    def stream():
+    events: queue.Queue[dict] = queue.Queue()
+
+    def work():
         try:
             for event in analyze(pages):
-                yield json.dumps(event) + "\n"
-            yield '{"step": "done"}\n'
+                events.put(event)
+            events.put({"step": "done"})
         except LLMError as e:
             log.warning("analysis failed: %s", e)
-            yield json.dumps({"step": "error", "message": BUSY}) + "\n"
+            events.put({"step": "error", "message": BUSY})
         except Exception:
             log.exception("analysis crashed")
-            yield json.dumps({"step": "error", "message": "The analysis stopped unexpectedly. Try again."}) + "\n"
+            events.put({"step": "error", "message": "The analysis stopped unexpectedly. Try again."})
+
+    def stream():
+        threading.Thread(target=work, daemon=True).start()
+        while True:
+            try:
+                event = events.get(timeout=HEARTBEAT_SECONDS)
+            except queue.Empty:
+                # Some networks close a connection that stays silent for a minute.
+                event = {"step": "working"}
+            yield json.dumps(event) + "\n"
+            if event["step"] in ("done", "error"):
+                return
 
     return StreamingResponse(stream(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
 

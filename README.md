@@ -4,6 +4,8 @@
 
 Upload a research paper and get a plain-English breakdown with **quotes checked and highlighted in the PDF**, a possible **research gap**, and a **chat that cites page numbers**.
 
+**[Open the live app](https://research-paper-analyst-agent.onrender.com)**. It runs on a free plan, so the first visit can take about a minute.
+
 I built it while reading dozens of AI papers to find a topic for my own.
 
 ## What it does

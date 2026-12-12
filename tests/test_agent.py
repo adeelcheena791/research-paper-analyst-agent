@@ -1,6 +1,7 @@
 """All LLM calls are faked: these tests need no API key or network."""
 import json
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -193,6 +194,19 @@ def test_unknown_paper_and_ai_failure(client, monkeypatch):
     monkeypatch.setattr(pipeline, "call_llm", fail)
     last = client.post(f"/api/papers/{paper['id']}/analyze").text.splitlines()[-1]
     assert json.loads(last)["step"] == "error" and "secret" not in last
+
+
+def test_slow_analysis_keeps_the_connection_open(client, monkeypatch):
+    def slow(pages):
+        time.sleep(0.1)
+        yield {"step": "gap"}
+
+    monkeypatch.setattr(main, "HEARTBEAT_SECONDS", 0.02)
+    monkeypatch.setattr(main, "analyze", slow)
+    paper = client.post("/api/papers", content=make_pdf(PAGES)).json()
+    lines = client.post(f"/api/papers/{paper['id']}/analyze").text.splitlines()
+    steps = [json.loads(line)["step"] for line in lines]
+    assert steps[0] == "working" and steps[-2:] == ["gap", "done"]
 
 
 def test_rate_limit(client, monkeypatch):
