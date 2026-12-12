@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Research Paper Analyst</title>
+<meta name="description" content="Upload a research paper. Get a plain-English summary with the evidence highlighted on the page.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231d2b4f'/%3E%3Crect x='6' y='12' width='20' height='8' fill='%23ffe45c'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="bar">
+  <a class="name" href="./">Research Paper Analyst</a>
+  <div class="bar-actions" id="paperActions" hidden>
+    <button class="quiet" id="download" disabled>Download<span class="wide"> notes</span></button>
+    <button class="quiet" id="another">New<span class="wide"> paper</span></button>
+  </div>
+</header>
+
+<main id="start">
+  <div class="intro">
+    <h1>Read the summary. Check it against the page.</h1>
+    <p>Upload a research paper and get its problem, method, results and limitations in plain English. Each point comes with a quote, highlighted where it appears in your PDF.</p>
+    <label class="drop" id="drop">
+      <input type="file" id="file" accept="application/pdf,.pdf">
+      <strong>Choose a PDF</strong>
+      <span>or drop it here. Up to 15 MB and 150 pages.</span>
+    </label>
+    <p class="or"><button class="link" id="sample">Open a sample paper</button> about how retrieval affects AI answers.</p>
+    <p class="fine">Papers are sent to free AI services, which may keep a copy. Do not upload confidential work.</p>
+    <p class="error" id="startError" role="alert"></p>
+  </div>
+  <figure class="specimen" aria-label="Example of a page with four highlighted passages">
+    <div class="sheet">
+      <p class="sheet-title">Retrieval Gains Are Not Answer Gains</p>
+      <p>Embedding models are usually chosen by their retrieval scores, but <mark class="problem">system builders pay for answer quality</mark>. We store the passages that each retriever returns once and <mark class="method">replay them unchanged to every reader</mark>, with the same prompt.</p>
+      <p>Every reader therefore sees the same gain. We report <mark class="results">how much of it reaches the answer</mark> for each model size. The study covers <mark class="limitations">two English question-answering datasets</mark>.</p>
+    </div>
+    <figcaption>
+      <span class="key problem">Problem</span><span class="key method">Method</span><span class="key results">Results</span><span class="key limitations">Limitations</span>
+    </figcaption>
+  </figure>
+</main>
+
+<main id="reader" hidden>
+  <nav class="tabs" aria-label="View"><button id="tabNotes" aria-pressed="true">Notes</button><button id="tabPaper" aria-pressed="false">Paper</button></nav>
+  <section id="paper" aria-label="Paper" tabindex="0"></section>
+  <section id="notes" aria-label="Notes">
+    <h1 id="title">Reading the paper</h1>
+    <p class="status" id="status" role="status"></p>
+    <div id="sections"></div>
+    <div id="check"></div>
+    <div id="gap"></div>
+    <div id="chat" hidden>
+      <h2>Ask about this paper</h2>
+      <div id="messages" aria-live="polite"></div>
+      <div class="prompts" id="prompts">
+        <button>Explain the method to a beginner</button>
+        <button>Why do the results matter?</button>
+        <button>What data did they use?</button>
+      </div>
+      <form id="ask"><input id="question" aria-label="Your question" placeholder="Type a question" maxlength="1000" autocomplete="off"><button class="primary">Ask</button></form>
+    </div>
+  </section>
+</main>
+</body>
+</html>

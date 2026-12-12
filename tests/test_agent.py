@@ -1,8 +1,11 @@
 """All LLM calls are faked: these tests need no API key or network."""
 import json
+import threading
 
 import pytest
+from fastapi.testclient import TestClient
 
+import main
 from paper_agent import llm, pipeline
 from paper_agent.document import extract_pages, find_quote, truncate_for_context
 from paper_agent.retrieval import BM25Index, chunk_pages, unsupported_citations
@@ -95,8 +98,8 @@ def test_parse_json_object(raw):
 def fake_calls(monkeypatch, outcomes):
     seen = []
 
-    def call(api_key, model, messages, temperature, timeout):
-        seen.append(model)
+    def call(target, messages, temperature, timeout):
+        seen.append(target)
         outcome = outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
@@ -106,63 +109,99 @@ def fake_calls(monkeypatch, outcomes):
     return seen
 
 
-def test_missing_model_is_skipped_and_bad_json_is_retried(monkeypatch):
-    seen = fake_calls(monkeypatch, [llm.LLMError("gone", 404), "not json", '{"ok": true}'])
-    result = llm.call_llm("k", ["a", "b"], [], parse=llm.parse_json_object, sleep=lambda s: None)
-    assert result == ({"ok": True}, "b") and seen == ["a", "b", "b"]
+def test_busy_model_and_bad_json_fall_through_to_the_next_model(monkeypatch):
+    seen = fake_calls(monkeypatch, [llm.LLMError("busy", 429), "not json", '{"ok": true}'])
+    result = llm.call_llm([], targets=["a", "b", "c"], parse=llm.parse_json_object, sleep=lambda s: None)
+    assert result == ({"ok": True}, "c") and seen == ["a", "b", "c"]
 
 
-def test_bad_api_key_stops_at_once(monkeypatch):
-    seen = fake_calls(monkeypatch, [llm.LLMError("no", 401)])
-    with pytest.raises(llm.LLMError, match="API key"):
-        llm.call_llm("k", ["a", "b"], [], sleep=lambda s: None)
-    assert seen == ["a"]
+def test_second_round_runs_when_every_model_was_busy(monkeypatch):
+    seen = fake_calls(monkeypatch, [llm.LLMError("busy", 429), llm.LLMError("busy", 429), "hello"])
+    assert llm.call_llm([], targets=["a", "b"], sleep=lambda s: None) == ("hello", "a") and seen == ["a", "b", "a"]
 
 
-def fake_agent(api_key, model, messages, temperature, timeout):
+def test_slow_model_is_overtaken_by_the_next_one(monkeypatch):
+    release = threading.Event()
+
+    def call(target, messages, temperature, timeout):
+        if target == "slow":
+            release.wait(5)
+        return f"from {target}"
+
+    monkeypatch.setattr(llm, "_call_once", call)
+    assert llm.call_llm([], targets=["slow", "fast"], patience=0.05) == ("from fast", "fast")
+    release.set()
+
+
+def test_gemini_comes_first_when_a_key_is_set_and_never_shares_the_key():
+    assert all(not t.api_key for t in llm.configured_targets({}))
+    targets = llm.configured_targets({"GEMINI_API_KEY": "secret"})
+    assert targets[0].base_url == llm.GEMINI_URL
+    assert {t.base_url for t in targets if t.api_key} == {llm.GEMINI_URL}
+
+
+def fake_agent(target, messages, temperature, timeout):
     system = messages[0]["content"]
     if system.startswith("You are a strict, careful"):
         return json.dumps(BREAKDOWN)
     if system.startswith("You are a strict fact-checker"):
         return '{"verdict": "accurate", "issues_found": "None"}'
     if system.startswith("You are a research strategist"):
-        return '{"has_opportunity": true, "gap_description": "<b>Other</b> languages", "potential_angle": "Test Urdu"}'
+        return '{"has_opportunity": true, "gap_description": "Other languages", "potential_angle": "Test Urdu"}'
     assert "[p. 3]" in system
     return "They used a batch size of 512 [p. 3]."
 
 
-def test_analysis_verifies_real_quotes_and_rejects_invented_ones(monkeypatch):
+@pytest.fixture
+def client(monkeypatch):
     monkeypatch.setattr(llm, "_call_once", fake_agent)
-    result = pipeline.analyze("k", ["m"], PAGES)
-    assert {s: e["page"] for s, e in result["evidence"].items()} == {
-        "problem": 1, "method": 2, "results": None, "limitations": None}
+    main.papers.clear()
+    main.hits.clear()
+    return TestClient(main.app)
 
 
-def test_verify_evidence_survives_malformed_output():
+def test_malformed_evidence_is_treated_as_missing():
     assert pipeline.verify_evidence({"evidence": "oops"}, PAGES)["problem"]["page"] is None
 
 
-def test_chat_answers_from_retrieved_pages(monkeypatch):
-    monkeypatch.setattr(llm, "_call_once", fake_agent)
-    reply = pipeline.answer_question("k", ["m"], BM25Index(chunk_pages(PAGES)), BREAKDOWN,
-                                     [{"role": "user", "content": "What batch size was used?"}])
+def test_upload_analyze_and_chat(client):
+    paper = client.post("/api/papers", content=make_pdf(PAGES)).json()
+    assert paper["pages"] == 4
+    events = [json.loads(line) for line in client.post(f"/api/papers/{paper['id']}/analyze").text.splitlines()]
+    assert [e["step"] for e in events] == ["breakdown", "check", "gap", "done"]
+    evidence = events[0]["data"]["evidence"]
+    assert {s: e["page"] for s, e in evidence.items()} == {
+        "problem": 1, "method": 2, "results": None, "limitations": None}
+    reply = client.post(f"/api/papers/{paper['id']}/chat", json={
+        "history": [{"role": "user", "content": "What batch size was used?"}]}).json()
     assert 3 in reply["pages"] and reply["bad_citations"] == []
 
 
-def test_app_end_to_end(monkeypatch):
-    """Run the real interface with a real PDF and a fake model."""
-    from streamlit.testing.v1 import AppTest
+def test_bad_uploads_are_explained(client):
+    assert client.post("/api/papers", content=b"hello").status_code == 415
+    assert client.post("/api/papers", content=b"%PDF-1.4 broken").status_code == 422
+    assert client.post("/api/papers", content=make_pdf(["short"])).status_code == 422
 
-    monkeypatch.setattr(llm, "_call_once", fake_agent)
-    monkeypatch.setattr(llm, "list_free_models", lambda: [llm.AUTO_FREE_MODEL])
-    app = AppTest.from_file("../app.py", default_timeout=30).run()
-    assert not app.exception
-    if not hasattr(app, "file_uploader"):
-        pytest.skip("this Streamlit version cannot simulate uploads")
-    app.sidebar.text_input[0].set_value("k")
-    app.file_uploader[0].upload("paper.pdf", make_pdf(PAGES), "application/pdf").run()
-    app.button[0].click().run()
-    page = " ".join(m.value for m in app.markdown)
-    assert not app.exception and "Quote found on p. 1" in page and "&lt;b&gt;Other" in page
-    app.chat_input[0].set_value("What batch size was used?").run()
-    assert not app.exception and any("512 [p. 3]" in m.value for m in app.markdown)
+
+def test_unknown_paper_and_ai_failure(client, monkeypatch):
+    assert client.post("/api/papers/nope/analyze").status_code == 404
+    paper = client.post("/api/papers", content=make_pdf(PAGES)).json()
+
+    def fail(*args, **kwargs):
+        raise llm.LLMError("secret detail")
+
+    monkeypatch.setattr(pipeline, "call_llm", fail)
+    last = client.post(f"/api/papers/{paper['id']}/analyze").text.splitlines()[-1]
+    assert json.loads(last)["step"] == "error" and "secret" not in last
+
+
+def test_rate_limit(client, monkeypatch):
+    monkeypatch.setattr(main, "REQUESTS_PER_MINUTE", 2)
+    codes = [client.post("/api/papers/nope/analyze").status_code for _ in range(3)]
+    assert codes == [404, 404, 429]
+
+
+def test_site_is_served(client):
+    page = client.get("/")
+    assert "Research Paper Analyst" in page.text and page.headers["cache-control"] == "no-cache"
+    assert client.get("/api/health").json() == {"status": "ok"}

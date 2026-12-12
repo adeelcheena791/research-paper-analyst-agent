@@ -1,19 +1,27 @@
 """The agent: extract, verify quotes, self-check, find a gap, and answer questions."""
 import json
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 from . import prompts
 from .document import find_quote, truncate_for_context
 from .llm import call_llm, parse_json_object
-from .retrieval import BM25Index, Chunk, format_chunks, unsupported_citations
+from .retrieval import BM25Index, format_chunks, unsupported_citations
 
 MAX_CHARS = 40_000
 SECTIONS = ("problem", "method", "results", "limitations")
 
 
-def _ask_json(api_key, models, system, user):
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    return call_llm(api_key, models, messages, parse=parse_json_object)
+def parse_breakdown(raw: str) -> dict:
+    data = parse_json_object(raw)
+    missing = [s for s in SECTIONS if not isinstance(data.get(s), str) or not data[s].strip()]
+    if missing:
+        raise ValueError(f"missing sections: {', '.join(missing)}")
+    return data
+
+
+def _ask(system, user, parse=parse_json_object):
+    return call_llm([{"role": "system", "content": system}, {"role": "user", "content": user}], parse=parse)
 
 
 def verify_evidence(breakdown: dict, pages: list[str]) -> dict:
@@ -28,44 +36,42 @@ def verify_evidence(breakdown: dict, pages: list[str]) -> dict:
     return evidence
 
 
-def analyze(api_key: str, models: list[str], pages: list[str]) -> dict:
+def analyze(pages: list[str]) -> Iterator[dict]:
+    """Yield each result as soon as it is ready, so the interface can show progress."""
     paper = truncate_for_context("\n\n".join(pages), MAX_CHARS)
-    trace = []
+    breakdown, model = _ask(prompts.EXTRACTION_SYSTEM_PROMPT, f"PAPER TEXT:\n\n{paper}", parse_breakdown)
+    yield {"step": "breakdown", "model": model, "data": {
+        "title": str(breakdown.get("title") or "Untitled paper"),
+        **{s: breakdown[s] for s in SECTIONS},
+        "evidence": verify_evidence(breakdown, pages),
+    }}
 
-    breakdown, model = _ask_json(api_key, models, prompts.EXTRACTION_SYSTEM_PROMPT, f"PAPER TEXT:\n\n{paper}")
-    trace.append((f"1. Extract breakdown ({model})", breakdown))
-
-    evidence = verify_evidence(breakdown, pages)
-    trace.append(("2. Look up supporting quotes in the PDF (no LLM)", evidence))
-
-    draft = json.dumps({s: breakdown.get(s) for s in SECTIONS}, indent=2, ensure_ascii=False)
+    draft = json.dumps({s: breakdown[s] for s in SECTIONS}, indent=2, ensure_ascii=False)
     # Self-check and gap-finding do not depend on each other, so run them together.
     with ThreadPoolExecutor(max_workers=2) as pool:
-        check_job = pool.submit(_ask_json, api_key, models, prompts.SELF_CHECK_SYSTEM_PROMPT,
-                                f"ORIGINAL TEXT:\n\n{paper}\n\nDRAFT SUMMARY:\n\n{draft}")
-        gap_job = pool.submit(_ask_json, api_key, models, prompts.GAP_FINDER_SYSTEM_PROMPT,
-                              f"PAPER TEXT:\n\n{paper}\n\nKNOWN LIMITATIONS:\n{breakdown.get('limitations')}")
-        check, check_model = check_job.result()
-        gap, gap_model = gap_job.result()
-    trace.append((f"3. Self-check ({check_model})", check))
-    trace.append((f"4. Find research gap ({gap_model})", gap))
-
-    return {"breakdown": breakdown, "evidence": evidence, "self_check": check, "gap": gap, "trace": trace}
+        check = pool.submit(_ask, prompts.SELF_CHECK_SYSTEM_PROMPT,
+                            f"ORIGINAL TEXT:\n\n{paper}\n\nDRAFT SUMMARY:\n\n{draft}")
+        gap = pool.submit(_ask, prompts.GAP_FINDER_SYSTEM_PROMPT,
+                          f"PAPER TEXT:\n\n{paper}\n\nKNOWN LIMITATIONS:\n{breakdown['limitations']}")
+        data, model = check.result()
+        yield {"step": "check", "model": model, "data": data}
+        data, model = gap.result()
+        yield {"step": "gap", "model": model, "data": data}
 
 
-def answer_question(api_key: str, models: list[str], index: BM25Index, breakdown: dict,
-                    history: list[dict], k: int = 6) -> dict:
+def answer_question(index: BM25Index, summary: str, history: list[dict], k: int = 6) -> dict:
     """Answer the last user message in `history` from passages retrieved from the whole paper."""
     # Include the previous question so follow-ups like "explain that simpler" still retrieve well.
     questions = [m["content"] for m in history if m["role"] == "user"][-2:]
-    chunks: list[Chunk] = index.search(" ".join(questions), k)
-    summary = "\n".join(f"{s.title()}: {breakdown.get(s)}" for s in ("title", *SECTIONS))
-    context = f"{summary}\n\n--- Retrieved passages ---\n{format_chunks(chunks) or '(no matching passages)'}"
+    chunks = index.search(" ".join(questions), k)
+    passages = format_chunks(chunks) or "(no matching passages)"
+    context = f"Summary:\n{summary}\n\n--- Retrieved passages ---\n{passages}"
     messages = [{"role": "system", "content": prompts.CHAT_SYSTEM_PROMPT + context}]
     messages += [{"role": m["role"], "content": m["content"]} for m in history[-8:]]
-    text, _ = call_llm(api_key, models, messages, temperature=0.15)
+    text, model = call_llm(messages, temperature=0.15)
     return {
         "content": text,
+        "model": model,
         "pages": sorted({c.page for c in chunks}),
         "bad_citations": unsupported_citations(text, chunks),
     }

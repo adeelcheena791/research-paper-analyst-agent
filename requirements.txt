@@ -1,3 +1,4 @@
-streamlit>=1.35
+fastapi>=0.115
+uvicorn>=0.30
 pypdf>=5.0
 requests>=2.31
